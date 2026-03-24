@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Dice Roller</title>
+  <style>
+    :root {
+      color-scheme: light;
+    }
+
+    html,
+    body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: Inter, Arial, sans-serif;
+      background: #d6d8dc;
+    }
+
+    #app {
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+
+    #result {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.82);
+      color: #1f2937;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+      font-weight: 600;
+      user-select: none;
+      backdrop-filter: blur(3px);
+    }
+
+    #hint {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(31, 41, 55, 0.74);
+      color: #f3f4f6;
+      font-size: 13px;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="result">Roll: -</div>
+    <div id="hint">Drag and release to throw · Press <strong>R</strong> to reset</div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+    import * as CANNON from 'https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js';
+
+    // ----------------------------
+    // Basic scene and renderer setup
+    // ----------------------------
+    const app = document.getElementById('app');
+    const resultEl = document.getElementById('result');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xd6d8dc);
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 7, 9);
+    camera.lookAt(0, 0.5, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    app.appendChild(renderer.domElement);
+
+    // ----------------------------
+    // Lighting for neutral tone + soft shadows
+    // ----------------------------
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xbec3cf, 0.5);
+    scene.add(hemi);
+
+    const dir = new THREE.DirectionalLight(0xffffff, 0.95);
+    dir.position.set(4, 8, 4);
+    dir.castShadow = true;
+    dir.shadow.mapSize.set(2048, 2048);
+    dir.shadow.camera.near = 0.5;
+    dir.shadow.camera.far = 25;
+    dir.shadow.camera.left = -8;
+    dir.shadow.camera.right = 8;
+    dir.shadow.camera.top = 8;
+    dir.shadow.camera.bottom = -8;
+    dir.shadow.radius = 4;
+    scene.add(dir);
+
+    // ----------------------------
+    // Physics world setup (Cannon-es)
+    // ----------------------------
+    const world = new CANNON.World({
+      gravity: new CANNON.Vec3(0, -9.82, 0),
+    });
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    world.allowSleep = true;
+
+    const floorMaterial = new CANNON.Material('floor');
+    const dieMaterial = new CANNON.Material('die');
+
+    world.addContactMaterial(
+      new CANNON.ContactMaterial(floorMaterial, dieMaterial, {
+        friction: 0.36,
+        restitution: 0.42,
+      }),
+    );
+
+    world.addContactMaterial(
+      new CANNON.ContactMaterial(dieMaterial, dieMaterial, {
+        friction: 0.25,
+        restitution: 0.35,
+      }),
+    );
+
+    // ----------------------------
+    // Table surface + floor body
+    // ----------------------------
+    const tableSize = { x: 10, z: 7 };
+
+    const tableGeo = new THREE.PlaneGeometry(tableSize.x, tableSize.z);
+    const tableMat = new THREE.MeshStandardMaterial({
+      color: 0xb8bcc4,
+      roughness: 0.7,
+      metalness: 0.08,
+    });
+    const table = new THREE.Mesh(tableGeo, tableMat);
+    table.rotation.x = -Math.PI / 2;
+    table.receiveShadow = true;
+    scene.add(table);
+
+    const floorBody = new CANNON.Body({
+      type: CANNON.Body.STATIC,
+      shape: new CANNON.Plane(),
+      material: floorMaterial,
+    });
+    floorBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    world.addBody(floorBody);
+
+    // Add invisible walls around table edges to keep die in bounds
+    const wallThickness = 0.4;
+    const wallHeight = 1.4;
+    const wallPositions = [
+      { x: 0, z: tableSize.z / 2 + wallThickness / 2, sx: tableSize.x + wallThickness * 2, sz: wallThickness },
+      { x: 0, z: -tableSize.z / 2 - wallThickness / 2, sx: tableSize.x + wallThickness * 2, sz: wallThickness },
+      { x: tableSize.x / 2 + wallThickness / 2, z: 0, sx: wallThickness, sz: tableSize.z },
+      { x: -tableSize.x / 2 - wallThickness / 2, z: 0, sx: wallThickness, sz: tableSize.z },
+    ];
+
+    wallPositions.forEach((w) => {
+      const wallBody = new CANNON.Body({ type: CANNON.Body.STATIC, material: floorMaterial });
+      wallBody.addShape(new CANNON.Box(new CANNON.Vec3(w.sx / 2, wallHeight / 2, w.sz / 2)));
+      wallBody.position.set(w.x, wallHeight / 2, w.z);
+      world.addBody(wallBody);
+    });
+
+    // ----------------------------
+    // Die visual construction (white cube + black pips)
+    // ----------------------------
+    function makeFaceTexture(value) {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = '#111111';
+
+      const r = 20;
+      const p = {
+        tl: [64, 64],
+        tc: [128, 64],
+        tr: [192, 64],
+        ml: [64, 128],
+        mc: [128, 128],
+        mr: [192, 128],
+        bl: [64, 192],
+        bc: [128, 192],
+        br: [192, 192],
+      };
+
+      const layout = {
+        1: ['mc'],
+        2: ['tl', 'br'],
+        3: ['tl', 'mc', 'br'],
+        4: ['tl', 'tr', 'bl', 'br'],
+        5: ['tl', 'tr', 'mc', 'bl', 'br'],
+        6: ['tl', 'tr', 'ml', 'mr', 'bl', 'br'],
+      };
+
+      for (const key of layout[value]) {
+        const [x, y] = p[key];
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      return tex;
+    }
+
+    // Material order for box faces: +X, -X, +Y, -Y, +Z, -Z
+    const faceValuesByAxis = {
+      px: 3,
+      nx: 4,
+      py: 1,
+      ny: 6,
+      pz: 2,
+      nz: 5,
+    };
+
+    const dieMaterials = [
+      new THREE.MeshStandardMaterial({ map: makeFaceTexture(faceValuesByAxis.px), roughness: 0.28, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: makeFaceTexture(faceValuesByAxis.nx), roughness: 0.28, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: makeFaceTexture(faceValuesByAxis.py), roughness: 0.28, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: makeFaceTexture(faceValuesByAxis.ny), roughness: 0.28, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: makeFaceTexture(faceValuesByAxis.pz), roughness: 0.28, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: makeFaceTexture(faceValuesByAxis.nz), roughness: 0.28, metalness: 0.05 }),
+    ];
+
+    const dieSize = 1;
+    const dieMesh = new THREE.Mesh(new RoundedBoxGeometry(dieSize, dieSize, dieSize, 6, 0.12), dieMaterials);
+    dieMesh.castShadow = true;
+    dieMesh.receiveShadow = true;
+    scene.add(dieMesh);
+
+    const dieBody = new CANNON.Body({
+      mass: 1,
+      shape: new CANNON.Box(new CANNON.Vec3(dieSize / 2, dieSize / 2, dieSize / 2)),
+      material: dieMaterial,
+      linearDamping: 0.22,
+      angularDamping: 0.25,
+    });
+    world.addBody(dieBody);
+
+    // ----------------------------
+    // Drag + throw interaction
+    // ----------------------------
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.8);
+    const dragPoint = new THREE.Vector3();
+
+    let dragging = false;
+    let velocitySamples = [];
+
+    function setPointerFromEvent(event) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    }
+
+    function resetDie() {
+      dieBody.type = CANNON.Body.DYNAMIC;
+      dieBody.mass = 1;
+      dieBody.updateMassProperties();
+      dieBody.position.set(0, 1.6, 0);
+      dieBody.velocity.set(0, 0, 0);
+      dieBody.angularVelocity.set(0, 0, 0);
+      dieBody.quaternion.set(0, 0, 0, 1);
+      dieBody.wakeUp();
+      resultEl.textContent = 'Roll: -';
+      stationaryTime = 0;
+      rolledShown = false;
+    }
+
+    function onPointerDown(event) {
+      setPointerFromEvent(event);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(dieMesh, false);
+      if (!hits.length) return;
+
+      dragging = true;
+      velocitySamples = [];
+      dieBody.type = CANNON.Body.KINEMATIC;
+      dieBody.velocity.set(0, 0, 0);
+      dieBody.angularVelocity.set(0, 0, 0);
+      dieBody.wakeUp();
+    }
+
+    function onPointerMove(event) {
+      if (!dragging) return;
+      setPointerFromEvent(event);
+      raycaster.setFromCamera(pointer, camera);
+      if (!raycaster.ray.intersectPlane(dragPlane, dragPoint)) return;
+
+      const clampedX = THREE.MathUtils.clamp(dragPoint.x, -tableSize.x / 2 + 0.8, tableSize.x / 2 - 0.8);
+      const clampedZ = THREE.MathUtils.clamp(dragPoint.z, -tableSize.z / 2 + 0.8, tableSize.z / 2 - 0.8);
+
+      const now = performance.now();
+      velocitySamples.push({ t: now, x: clampedX, z: clampedZ });
+      if (velocitySamples.length > 6) velocitySamples.shift();
+
+      dieBody.position.set(clampedX, 0.8, clampedZ);
+      dieBody.quaternion.setFromEuler(0, 0, 0);
+    }
+
+    function onPointerUp() {
+      if (!dragging) return;
+      dragging = false;
+
+      dieBody.type = CANNON.Body.DYNAMIC;
+      dieBody.mass = 1;
+      dieBody.updateMassProperties();
+
+      let vx = 0;
+      let vz = 0;
+      if (velocitySamples.length >= 2) {
+        const a = velocitySamples[0];
+        const b = velocitySamples[velocitySamples.length - 1];
+        const dt = Math.max((b.t - a.t) / 1000, 0.016);
+        vx = (b.x - a.x) / dt;
+        vz = (b.z - a.z) / dt;
+      }
+
+      const throwScale = 1.25;
+      dieBody.velocity.set(vx * throwScale, 2.2 + Math.random() * 1.0, vz * throwScale);
+      dieBody.angularVelocity.set(
+        (Math.random() - 0.5) * 16 + vz * 1.5,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 16 - vx * 1.5,
+      );
+      dieBody.wakeUp();
+      stationaryTime = 0;
+      rolledShown = false;
+    }
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key.toLowerCase() === 'r') {
+        resetDie();
+      }
+    });
+
+    // ----------------------------
+    // Top-face detection when die settles
+    // ----------------------------
+    const up = new THREE.Vector3(0, 1, 0);
+    const faceNormals = [
+      { value: faceValuesByAxis.px, n: new THREE.Vector3(1, 0, 0) },
+      { value: faceValuesByAxis.nx, n: new THREE.Vector3(-1, 0, 0) },
+      { value: faceValuesByAxis.py, n: new THREE.Vector3(0, 1, 0) },
+      { value: faceValuesByAxis.ny, n: new THREE.Vector3(0, -1, 0) },
+      { value: faceValuesByAxis.pz, n: new THREE.Vector3(0, 0, 1) },
+      { value: faceValuesByAxis.nz, n: new THREE.Vector3(0, 0, -1) },
+    ];
+
+    function detectUpFace() {
+      let best = { value: 1, dot: -Infinity };
+      for (const face of faceNormals) {
+        const worldN = face.n.clone().applyQuaternion(dieMesh.quaternion);
+        const d = worldN.dot(up);
+        if (d > best.dot) best = { value: face.value, dot: d };
+      }
+      return best.value;
+    }
+
+    let stationaryTime = 0;
+    let rolledShown = false;
+
+    // ----------------------------
+    // Main animation loop
+    // ----------------------------
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const dt = Math.min(clock.getDelta(), 1 / 30);
+      world.step(1 / 60, dt, 4);
+
+      dieMesh.position.copy(dieBody.position);
+      dieMesh.quaternion.copy(dieBody.quaternion);
+
+      if (!dragging) {
+        const speed = dieBody.velocity.length();
+        const spin = dieBody.angularVelocity.length();
+
+        if (speed < 0.08 && spin < 0.12) {
+          stationaryTime += dt;
+          if (!rolledShown && stationaryTime > 0.45) {
+            resultEl.textContent = `Roll: ${detectUpFace()}`;
+            rolledShown = true;
+            dieBody.sleep();
+          }
+        } else {
+          stationaryTime = 0;
+          rolledShown = false;
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    function onResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    window.addEventListener('resize', onResize);
+
+    resetDie();
+    animate();
+  </script>
+</body>
+</html>
